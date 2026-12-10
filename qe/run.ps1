@@ -18,14 +18,21 @@ $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 Set-Location $root
 
+# PS 5.1 turns any native stderr line into a terminating error under "Stop"; judge by exit code instead.
+function Invoke-Native([scriptblock]$cmd) {
+    $ErrorActionPreference = "Continue"
+    & $cmd 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Command failed ($LASTEXITCODE): $cmd" }
+}
+
 # ---- 1. Pinned, isolated environments (server and tests do NOT share a venv)
 if (-not (Test-Path "$root\.venv\Scripts\libretranslate.exe")) {
-    py -3.10 -m venv "$root\.venv"
-    & "$root\.venv\Scripts\python" -m pip install -q -r requirements-server.txt
+    Invoke-Native { py -3.10 -m venv "$root\.venv" }
+    Invoke-Native { & "$root\.venv\Scripts\python" -m pip install -q -r requirements-server.txt }
 }
 if (-not (Test-Path "$root\.venv-tests\Scripts\pytest.exe")) {
-    py -3.10 -m venv "$root\.venv-tests"
-    & "$root\.venv-tests\Scripts\python" -m pip install -q -r requirements-tests.txt
+    Invoke-Native { py -3.10 -m venv "$root\.venv-tests" }
+    Invoke-Native { & "$root\.venv-tests\Scripts\python" -m pip install -q -r requirements-tests.txt }
 }
 
 # ---- 2. Refuse to test whatever else is already listening on the port
@@ -41,8 +48,8 @@ $db = "$runtime\api_keys.db"
 New-Item -ItemType File $db | Out-Null          # ltmanage refuses to run on a missing DB file
 $apiKey = [guid]::NewGuid().ToString()
 $rlKey  = [guid]::NewGuid().ToString()
-& "$root\.venv\Scripts\ltmanage.exe" keys --api-keys-db-path $db add 1000 --key $apiKey | Out-Null
-& "$root\.venv\Scripts\ltmanage.exe" keys --api-keys-db-path $db add $KeyReqLimit --key $rlKey | Out-Null
+Invoke-Native { & "$root\.venv\Scripts\ltmanage.exe" keys --api-keys-db-path $db add 1000 --key $apiKey }
+Invoke-Native { & "$root\.venv\Scripts\ltmanage.exe" keys --api-keys-db-path $db add $KeyReqLimit --key $rlKey }
 
 # ---- 4. Server config (env vars are LibreTranslate's documented LT_* equivalents of CLI flags)
 $serverEnv = @{
@@ -53,6 +60,7 @@ $serverEnv = @{
     LT_REQ_LIMIT = "0"                      # docs: req-limit 0 + api-keys = key always required
     LT_CHAR_LIMIT = "$ServerCharLimit"
     LT_DISABLE_WEB_UI = "true"; LT_DISABLE_FILES_TRANSLATION = "true"
+    ARGOS_CHUNK_TYPE = "MINISBD"            # same as scripts/entrypoint.sh in the Docker image
     # Persist models between runs in a project-local cache (not the user's global one)
     XDG_DATA_HOME  = "$root\.cache\data"
     XDG_CACHE_HOME = "$root\.cache\cache"
@@ -74,6 +82,7 @@ try {
         -RedirectStandardOutput $log -RedirectStandardError "$runtime\server.err.log"
     Write-Host "LibreTranslate PID $($server.Id); logs in $runtime. Waiting for readiness (first boot downloads models)..."
     # ---- 5. Tests (readiness gate lives in tests/conftest.py)
+    $ErrorActionPreference = "Continue"
     & "$root\.venv-tests\Scripts\pytest.exe" -c "$root\pytest.ini" --rootdir "$root"
     $code = $LASTEXITCODE
 } finally {

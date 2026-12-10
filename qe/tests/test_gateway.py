@@ -216,6 +216,6 @@ class TestRateLimit:
         assert_json(translate({"q": "Good morning"}), 200, TRANSLATE_OK)
 
     def test_429_tells_client_when_to_retry(self, cfg, rate_limit_run):
-        """[req] RFC 6585 s4 / RFC 9110 s10.2.3: a 429 SHOULD carry Retry-After so SDKs can
-        back off deterministically instead of hammering the gateway."""
+        """[req] Enterprise requirement (RFC 6585 s4 only says MAY): a 429 must carry
+        Retry-After so SDKs back off deterministically instead of hammering the gateway."""
         assert "Retry-After" in rate_limit_run[cfg.rl_limit].headers
