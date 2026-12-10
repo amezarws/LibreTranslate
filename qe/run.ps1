@@ -61,6 +61,7 @@ $serverEnv = @{
     LT_CHAR_LIMIT = "$ServerCharLimit"
     LT_DISABLE_WEB_UI = "true"; LT_DISABLE_FILES_TRANSLATION = "true"
     ARGOS_CHUNK_TYPE = "MINISBD"            # same as scripts/entrypoint.sh in the Docker image
+    PYTHONIOENCODING = "utf-8"             # Windows cp1252 console crashes on the '→' in model download logs
     # Persist models between runs in a project-local cache (not the user's global one)
     XDG_DATA_HOME  = "$root\.cache\data"
     XDG_CACHE_HOME = "$root\.cache\cache"
@@ -80,7 +81,19 @@ try {
     $log = "$runtime\server.log"
     $server = Start-Process -FilePath "$root\.venv\Scripts\libretranslate.exe" -PassThru -NoNewWindow `
         -RedirectStandardOutput $log -RedirectStandardError "$runtime\server.err.log"
-    Write-Host "LibreTranslate PID $($server.Id); logs in $runtime. Waiting for readiness (first boot downloads models)..."
+    Write-Host "LibreTranslate PID $($server.Id); logs in $runtime. Waiting for port $Port (first boot downloads models)..."
+    # Fail fast if the process dies during boot, instead of letting pytest wait out its full readiness timeout.
+    $deadline = (Get-Date).AddSeconds($ReadyTimeoutS)
+    while ($true) {
+        if ($server.HasExited) {
+            Get-Content "$runtime\server.err.log" -Tail 15
+            throw "LibreTranslate exited during boot (code $($server.ExitCode)). See $runtime."
+        }
+        $c = New-Object Net.Sockets.TcpClient
+        try { $c.Connect("127.0.0.1", $Port); break } catch { } finally { $c.Dispose() }
+        if ((Get-Date) -gt $deadline) { throw "Port $Port not open after ${ReadyTimeoutS}s" }
+        Start-Sleep -Seconds 3
+    }
     # ---- 5. Tests (readiness gate lives in tests/conftest.py)
     $ErrorActionPreference = "Continue"
     & "$root\.venv-tests\Scripts\pytest.exe" -c "$root\pytest.ini" --rootdir "$root"
